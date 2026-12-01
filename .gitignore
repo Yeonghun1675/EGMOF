@@ -7,6 +7,8 @@ EGMOF_old/
 logs/
 test*
 *.ckpt
+*.ckpt.bak
+.DS_Store
 xtb-dist
 
 # C extensions

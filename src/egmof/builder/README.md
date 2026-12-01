@@ -116,7 +116,7 @@ import pandas as pd
 from egmof.builder.make_bbs import make_bb
 from egmof.builder import __builder_dir__
 
-csv_path = __builder_dir__ + "/examples/SELFIES4CutomBB.csv"
+csv_path = __builder_dir__ + "/examples/SELFIES4CustomBB.csv"
 run_dir = __builder_dir__ + "/new_bbs"
 
 df = pd.read_csv(csv_path)
@@ -143,7 +143,7 @@ import pandas as pd
 from egmof.builder.make_bbs import make_bb
 from egmof.builder import __builder_dir__
 
-csv_path = __builder_dir__ + '/examples/SELFIES4CutomBB.csv'
+csv_path = __builder_dir__ + '/examples/SELFIES4CustomBB.csv'
 run_dir = __builder_dir__ + '/new_bbs'
 
 df = pd.read_csv(csv_path)

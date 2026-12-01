@@ -123,18 +123,12 @@ def build_materials(
     if isinstance(topo_dir, str):
         topo_dir = Path(topo_dir)
 
-    try:
-        db = pm.Database(bb_dir=bb_dir, topo_dir=topo_dir)
-    except:
-        pass
+    db = pm.Database(bb_dir=bb_dir, topo_dir=topo_dir)
 
     # Directory validation
-    try:
-        if not Path(candidate_file).resolve().exists():
-            raise Exception("Error: candidate file does not exist!")
-    except Exception as e:
-        print(e)
-        exit()
+    candidate_path = Path(candidate_file).resolve()
+    if not candidate_path.exists():
+        raise FileNotFoundError(f"Candidate file does not exist: {candidate_path}")
 
     Path(save_dir).resolve().mkdir(exist_ok=True, parents=True)
 
