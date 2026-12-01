@@ -1,6 +1,4 @@
-def main():
-    print("Hello from egmof-cleanup!")
-
+from egmof.cli import main
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

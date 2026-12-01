@@ -1,0 +1,48 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Run ruff lint
+        run: |
+          uv run --no-project --with ruff ruff check --select E9,F63,F7 src tests
+          uv run --no-project --with ruff ruff check tests src/egmof/cli.py main.py
+
+      - name: Run pytest
+        run: >
+          uv run --no-project
+          --with pytest
+          --with torch
+          --with lightning
+          --with numpy
+          --with pandas
+          --with pyyaml
+          --with omegaconf
+          --with scikit-learn
+          --with einops
+          --with transformers
+          --with selfies
+          --with tqdm
+          --with pymatgen
+          --with molSimplify
+          --with ase
+          --with rdkit
+          --with pormake
+          pytest -v

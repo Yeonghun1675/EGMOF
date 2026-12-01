@@ -1,7 +1,9 @@
 import os
+import platform
 import shutil
 import argparse
 import re
+import tempfile
 from pathlib import Path
 
 from tqdm.auto import tqdm
@@ -11,12 +13,32 @@ from egmof.builder.selfies2bb import decode_selfies_to_xyz_opt
 
 
 XTB_VERSION = "6.7.1"
-XTB_URL = f"https://github.com/grimme-lab/xtb/releases/download/v{XTB_VERSION}/xtb-{XTB_VERSION}-linux-x86_64.tar.xz"
+_XTB_ASSETS = {
+    ("linux", "x86_64"): f"xtb-{XTB_VERSION}-linux-x86_64.tar.xz",
+    ("linux", "amd64"): f"xtb-{XTB_VERSION}-linux-x86_64.tar.xz",
+    ("linux", "aarch64"): f"xtb-{XTB_VERSION}-linux-aarch64.tar.xz",
+    ("linux", "arm64"): f"xtb-{XTB_VERSION}-linux-aarch64.tar.xz",
+}
+
+
+def get_xtb_download_info() -> tuple[str, str]:
+    """Return (url, archive_filename) for the current OS/arch, or raise RuntimeError."""
+    system = platform.system().lower()
+    machine = platform.machine().lower()
+    asset = _XTB_ASSETS.get((system, machine))
+    if asset is None:
+        raise RuntimeError(
+            f"Unsupported OS/architecture for automatic xTB download: {system}/{machine}. "
+            "Please install xTB manually and ensure 'xtb' is available on PATH."
+        )
+    url = f"https://github.com/grimme-lab/xtb/releases/download/v{XTB_VERSION}/{asset}"
+    return url, asset
 
 
 def find_xtb_bin() -> str | None:
     builder_dir = Path(__file__).parent
-    local_bin = builder_dir / "xtb-dist" / "bin" / "xtb"
+    exe_name = "xtb.exe" if platform.system().lower() == "windows" else "xtb"
+    local_bin = builder_dir / "xtb-dist" / "bin" / exe_name
     if local_bin.exists():
         return str(local_bin)
     if shutil.which("xtb"):
@@ -26,17 +48,19 @@ def find_xtb_bin() -> str | None:
 
 def ensure_xtb_installed(force: bool = False) -> str:
     builder_dir = Path(__file__).parent
-    local_bin = builder_dir / "xtb-dist" / "bin" / "xtb"
+    exe_name = "xtb.exe" if platform.system().lower() == "windows" else "xtb"
+    local_bin = builder_dir / "xtb-dist" / "bin" / exe_name
     if local_bin.exists() and not force:
         return str(local_bin)
-    print(f"[INFO] xTB not found. Downloading from {XTB_URL}")
-    archive = Path("/tmp") / f"xtb-{XTB_VERSION}-linux-x86_64.tar.xz"
+
+    xtb_url, asset_name = get_xtb_download_info()
+    print(f"[INFO] xTB not found. Downloading from {xtb_url}")
+    archive = Path(tempfile.gettempdir()) / asset_name
     try:
+        import tarfile
         import urllib.request
 
-        urllib.request.urlretrieve(XTB_URL, archive)
-        import tarfile
-
+        urllib.request.urlretrieve(xtb_url, archive)
         with tarfile.open(archive, "r:xz") as tar:
             tar.extractall(builder_dir)
         archive.unlink(missing_ok=True)
@@ -44,8 +68,8 @@ def ensure_xtb_installed(force: bool = False) -> str:
         return str(local_bin)
     except Exception as e:
         raise RuntimeError(
-            f"Failed to download/install xTB. "
-            f"Install manually: wget {XTB_URL} && tar -xf xtb-{XTB_VERSION}-linux-x86_64.tar.xz"
+            f"Failed to download/install xTB from {xtb_url}. "
+            "Please install xTB manually and ensure 'xtb' is on PATH."
         ) from e
 
 
