@@ -9,7 +9,7 @@ import torch.nn.functional as F
 import lightning as pl
 from transformers import get_cosine_schedule_with_warmup
 from . import __desc2mof_dir__
-from .utils import decode_token2mof, is_valid
+from .utils import decode_token2mof, is_valid, topo_cn_dict, bb_cn_dict
 from .dataset import (
     MOF_ENCODE_DICT,
     MOF_DECODE_DICT,
@@ -17,7 +17,175 @@ from .dataset import (
     EOS_TOKEN,
     PAD_TOKEN,
     SEP_TOKEN,
+    CN_IDS,
 )
+
+
+def _build_combination_mask_metadata(
+    total_vocab_size: int,
+    topo_start: int,
+    topo_end: int,
+    selfies_start: int,
+    selfies_end: int,
+    pad_token: int = PAD_TOKEN,
+    sep_token: int = SEP_TOKEN,
+    eos_token: int = EOS_TOKEN,
+):
+    """Build valid-token mask table and CN lookup dictionaries for combination loss."""
+    cn_id_to_val: dict[int, int] = {}
+    for cn_id in CN_IDS:
+        tkn = MOF_DECODE_DICT[cn_id]
+        cn_id_to_val[cn_id] = int(tkn.split("_")[-1][:-1])
+
+    all_cns = sorted(set(cn_id_to_val.values()) | set(bb_cn_dict.values()))
+
+    rows: list[torch.Tensor] = []
+    # Row 0: PAD / fallback (all tokens valid -> zero penalty)
+    rows.append(torch.ones(total_vocab_size, dtype=torch.bool))
+
+    # Row 1: Topology position
+    topo_mask = torch.zeros(total_vocab_size, dtype=torch.bool)
+    topo_mask[topo_start:topo_end] = True
+    rows.append(topo_mask)
+
+    # Row 2: [SEP] position
+    sep_mask = torch.zeros(total_vocab_size, dtype=torch.bool)
+    sep_mask[sep_token] = True
+    rows.append(sep_mask)
+
+    # Row 3: [EOS] position
+    eos_mask = torch.zeros(total_vocab_size, dtype=torch.bool)
+    eos_mask[eos_token] = True
+    rows.append(eos_mask)
+
+    cn_row_idx: dict[int, int] = {}
+    bb_row_idx: dict[int, int] = {}
+
+    for cn_val in all_cns:
+        cn_token = f"[CN_{cn_val}]"
+        cn_row = torch.zeros(total_vocab_size, dtype=torch.bool)
+        if cn_token in MOF_ENCODE_DICT:
+            cn_row[MOF_ENCODE_DICT[cn_token]] = True
+        else:
+            cn_row[:] = True
+        cn_row_idx[cn_val] = len(rows)
+        rows.append(cn_row)
+
+        bb_row = torch.zeros(total_vocab_size, dtype=torch.bool)
+        bb_row[selfies_start:selfies_end] = True
+        for tok_id, tok_cn in bb_cn_dict.items():
+            if tok_cn == cn_val and 0 <= tok_id < total_vocab_size:
+                bb_row[tok_id] = True
+        bb_row_idx[cn_val] = len(rows)
+        rows.append(bb_row)
+
+    mask_table = torch.stack(rows, dim=0)
+    return mask_table, cn_id_to_val, cn_row_idx, bb_row_idx
+
+
+def _default_vocab_bounds() -> tuple[int, int, int, int, int]:
+    """Infer default vocab bounds directly from ``MOF_ENCODE_DICT`` and ``topo_cn_dict``."""
+    total_vocab = len(MOF_ENCODE_DICT)
+    topo_start = 4
+    topo_end = topo_start + len(topo_cn_dict)
+    cn_start = min(CN_IDS)
+    selfies_tokens = [
+        idx
+        for name, idx in MOF_ENCODE_DICT.items()
+        if idx >= topo_end and idx < cn_start and name.startswith("[") and name.endswith("]")
+    ]
+    selfies_start = min(selfies_tokens)
+    selfies_end = max(selfies_tokens) + 1
+    return total_vocab, topo_start, topo_end, selfies_start, selfies_end
+
+
+_DEFAULT_COMB_META = None
+
+
+def cal_combination_loss(
+    logits: torch.Tensor,
+    target_output: torch.Tensor,
+    *,
+    mask_table: torch.Tensor | None = None,
+    cn_id_to_val: dict[int, int] | None = None,
+    cn_row_idx: dict[int, int] | None = None,
+    bb_row_idx: dict[int, int] | None = None,
+    pad_token: int = PAD_TOKEN,
+    sep_token: int = SEP_TOKEN,
+    eos_token: int = EOS_TOKEN,
+) -> torch.Tensor:
+    """Compute structural combination penalty over invalid token probabilities.
+
+    Implements:
+        L_comb = (1 / B) * sum_i sum_t sum_{v not in V_{i,t}} p_{i,t,v}
+    using ``mof_topo_cn_dict.pkl`` and ``bb_cn_dict.pkl`` to determine the
+    valid token set ``V_{i,t}`` for the ground-truth topology and CN segment.
+    """
+    global _DEFAULT_COMB_META
+    if mask_table is None or cn_id_to_val is None or cn_row_idx is None or bb_row_idx is None:
+        if _DEFAULT_COMB_META is None:
+            total_vocab, topo_start, topo_end, selfies_start, selfies_end = _default_vocab_bounds()
+            _DEFAULT_COMB_META = _build_combination_mask_metadata(
+                total_vocab_size=total_vocab,
+                topo_start=topo_start,
+                topo_end=topo_end,
+                selfies_start=selfies_start,
+                selfies_end=selfies_end,
+                pad_token=pad_token,
+                sep_token=sep_token,
+                eos_token=eos_token,
+            )
+        mask_table, cn_id_to_val, cn_row_idx, bb_row_idx = _DEFAULT_COMB_META
+
+    bsz, seq_len = target_output.shape
+    row_indices = torch.zeros((bsz, seq_len), dtype=torch.long)
+
+    target_cpu = target_output.detach().cpu().tolist()
+    for i, seq in enumerate(target_cpu):
+        topo_id = seq[0]
+        if topo_id == pad_token:
+            continue
+        row_indices[i, 0] = 1  # topology token
+
+        if topo_id in topo_cn_dict:
+            node_cns_arr, edge_count = topo_cn_dict[topo_id]
+            expected_cns = [int(x) for x in node_cns_arr] + [2] * int(edge_count)
+        else:
+            expected_cns = []
+
+        seg_idx = 0
+        for t in range(1, seq_len):
+            tok = seq[t]
+            if tok == pad_token:
+                break
+            if tok == eos_token:
+                row_indices[i, t] = 3
+                break
+            if tok == sep_token:
+                row_indices[i, t] = 2
+                seg_idx += 1
+                continue
+
+            if tok in cn_id_to_val:
+                exp_cn = (
+                    expected_cns[seg_idx]
+                    if seg_idx < len(expected_cns)
+                    else cn_id_to_val[tok]
+                )
+                row_indices[i, t] = cn_row_idx.get(exp_cn, 0)
+            else:
+                exp_cn = (
+                    expected_cns[seg_idx]
+                    if seg_idx < len(expected_cns)
+                    else bb_cn_dict.get(tok)
+                )
+                row_indices[i, t] = bb_row_idx.get(exp_cn, 0) if exp_cn is not None else 0
+
+    mask_table_dev = mask_table.to(logits.device)
+    row_indices = row_indices.to(logits.device)
+    invalid_mask = ~mask_table_dev[row_indices]
+    probs = F.softmax(logits, dim=-1)
+    return (probs * invalid_mask.to(probs.dtype)).sum(dim=(1, 2)).mean()
 
 
 class Desc2MOF(pl.LightningModule):
@@ -118,6 +286,41 @@ class Desc2MOF(pl.LightningModule):
 
         assert self.cn_end == self.total_vocab_size
 
+        self._init_combination_masks()
+
+    def _init_combination_masks(self) -> None:
+        """Precompute valid-token masks per segment role/CN for combination loss."""
+        mask_table, cn_id_to_val, cn_row_idx, bb_row_idx = _build_combination_mask_metadata(
+            total_vocab_size=self.total_vocab_size,
+            topo_start=self.topo_start,
+            topo_end=self.topo_end,
+            selfies_start=self.selfies_start,
+            selfies_end=self.selfies_end,
+            pad_token=self.pad_token,
+            sep_token=self.sep_token,
+            eos_token=self.eos_token,
+        )
+        self._cn_id_to_val = cn_id_to_val
+        self._cn_row_idx = cn_row_idx
+        self._bb_row_idx = bb_row_idx
+        self.register_buffer("_comb_mask_table", mask_table, persistent=False)
+
+    def cal_combination_loss(
+        self, logits: torch.Tensor, target_output: torch.Tensor
+    ) -> torch.Tensor:
+        """Compute structural combination penalty over invalid token probabilities."""
+        return cal_combination_loss(
+            logits,
+            target_output,
+            mask_table=self._comb_mask_table,
+            cn_id_to_val=self._cn_id_to_val,
+            cn_row_idx=self._cn_row_idx,
+            bb_row_idx=self._bb_row_idx,
+            pad_token=self.pad_token,
+            sep_token=self.sep_token,
+            eos_token=self.eos_token,
+        )
+
     def forward(self, x, y):
         """
         Forward pass calling the underlying Decoder model.
@@ -151,11 +354,28 @@ class Desc2MOF(pl.LightningModule):
         logits = self(desc, target_input)  # [B, T, total_vocab_size]
 
         # 1. Cross-Entropy Loss (Seq2Seq)
-        loss = F.cross_entropy(
+        ce_loss = F.cross_entropy(
             logits.view(-1, self.total_vocab_size),
             target_output.view(-1),
             ignore_index=self.pad_token,
         )
+
+        # 2. Structural Combination Loss (optional)
+        if self.alpha > 0:
+            comb_loss = self.cal_combination_loss(logits, target_output)
+            loss = ce_loss + self.alpha * comb_loss
+            self.log(
+                "train_ce_loss", ce_loss, sync_dist=True, on_epoch=True, on_step=False
+            )
+            self.log(
+                "train_comb_loss",
+                comb_loss,
+                sync_dist=True,
+                on_epoch=True,
+                on_step=False,
+            )
+        else:
+            loss = ce_loss
 
         self.log("train_loss", loss, sync_dist=True, on_epoch=True, on_step=False)
 
