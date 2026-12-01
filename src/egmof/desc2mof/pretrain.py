@@ -19,7 +19,6 @@ import lightning as pl
 from lightning.strategies import DDPStrategy
 
 torch.multiprocessing.set_sharing_strategy("file_system")
-os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
 
 
 _IS_INTERACTIVE = hasattr(sys, "ps1")
@@ -28,10 +27,14 @@ _IS_INTERACTIVE = hasattr(sys, "ps1")
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", type=str, default=f"{__desc2mof_dir__}/config.yml")
-    parser.add_argument("--is_test", type=bool, default=False)
+    parser.add_argument(
+        "--is_test", action=argparse.BooleanOptionalAction, default=False
+    )
     parser.add_argument("--accelerator", type=str, default="gpu")
     parser.add_argument("--devices", type=int, default=1)
-    parser.add_argument("--scaled", type=bool, default=True)
+    parser.add_argument(
+        "--scaled", action=argparse.BooleanOptionalAction, default=True
+    )
     parser.add_argument("--log_dir", type=str, default="./logs_desc2mof")
     parser.add_argument("--ckpt_dir", type=str, default="./ckpt_desc2mof")
     args = parser.parse_args()
@@ -81,7 +84,7 @@ if __name__ == "__main__":
 
     if not config["per_gpu_batchsize"]:
         accumulate_grad_batches = 1
-    elif num_device == 0:
+    elif args.devices == 0:
         accumulate_grad_batches = config["batch_size"] // (
             config["per_gpu_batchsize"] * config["num_nodes"]
         )

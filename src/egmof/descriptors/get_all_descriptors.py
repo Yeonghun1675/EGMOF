@@ -13,8 +13,6 @@ from pymatgen.io.cif import CifParser
 
 from molSimplify.Informatics.MOF.MOF_descriptors import get_MOF_descriptors
 
-warnings.filterwarnings("ignore")
-
 __desc_dir__ = Path(__file__).parent.resolve()
 
 ZEO_GITHUB_URL = (

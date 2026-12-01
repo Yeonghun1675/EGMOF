@@ -16,7 +16,6 @@ import lightning as pl
 
 
 torch.multiprocessing.set_sharing_strategy("file_system")
-os.environ["CUDA_VISIBLE_DEVICES"] = "0,1"
 
 
 _IS_INTERACTIVE = hasattr(sys, "ps1")
@@ -49,13 +48,13 @@ if __name__ == "__main__":
 
     if not config["per_gpu_batchsize"]:
         accumulate_grad_batches = 1
-    elif num_device == 0:
+    elif args.devices == 0:
         accumulate_grad_batches = config["batch_size"] // (
             config["per_gpu_batchsize"] * config["num_nodes"]
         )
     else:
         accumulate_grad_batches = config["batch_size"] // (
-            config["per_gpu_batchsize"] * num_device * config["num_nodes"]
+            config["per_gpu_batchsize"] * args.devices * config["num_nodes"]
         )
 
     if _IS_INTERACTIVE:

@@ -1,6 +1,6 @@
 # Descriptors
 
-RAC (Resource-Aware Covariants) + Zeo++ descriptors calculator for MOF CIF files.
+RAC (Revised Autocorrelations) + Zeo++ descriptors calculator for MOF CIF files.
 
 ## get_all_descriptors.py
 
