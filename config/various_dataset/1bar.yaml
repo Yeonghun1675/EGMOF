@@ -30,7 +30,7 @@ test_only: false
 resume_from: null
 ckpt_path: null
 dataset: JsonSplitDataset
-path: /home/dudgns1675/easy_adapt_mof/data/pormake
+path: data/pormake
 target: target
 task: 1bar
 num_workers: 16

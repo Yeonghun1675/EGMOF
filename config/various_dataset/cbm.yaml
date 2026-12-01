@@ -30,7 +30,7 @@ test_only: false
 resume_from: null
 ckpt_path: null
 dataset: CSVDataset
-path: /home/dudgns1675/easy_adapt_mof/data/qmof
+path: data/qmof
 target: cbm
 task: null
 num_workers: 16

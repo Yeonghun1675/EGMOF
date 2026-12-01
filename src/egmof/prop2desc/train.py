@@ -6,7 +6,7 @@ from typing import Any, Type, Optional
 
 from lightning.pytorch import Trainer, seed_everything
 from lightning.pytorch.callbacks import LearningRateMonitor, ModelCheckpoint
-from lightning.pytorch.loggers import TensorBoardLogger, WandbLogger
+from lightning.pytorch.loggers import CSVLogger, TensorBoardLogger, WandbLogger
 from omegaconf import OmegaConf
 
 from egmof.data import Datamodule
@@ -52,22 +52,28 @@ def _ensure_total_csv(data_path: str | Path) -> None:
 
 def _build_datamodule(cfg: Any, data_path: Optional[str | Path], task: Optional[str | None]) -> Datamodule:
     dm_cfg = cfg.datamodule
-    dataset_cls = _dataset_cls_from_name(dm_cfg.dataset_cls)
-    
+    dataset_cls_name = (dm_cfg.get("dataset_cls") or "json").lower()
+    dataset_cls = _dataset_cls_from_name(dataset_cls_name)
+
     if data_path:
         dm_cfg.data_path = data_path
+    resolved_path = dm_cfg.get("data_path") or dm_cfg.get("path")
+    if not resolved_path:
+        raise ValueError("Datamodule path is required (set datamodule.data_path or datamodule.path).")
+
     if task:
         dm_cfg.task = task
 
-    _ensure_total_csv(dm_cfg.data_path)
+    if dataset_cls_name != "csv":
+        _ensure_total_csv(resolved_path)
 
     return Datamodule(
-        path=dm_cfg.data_path,
+        path=resolved_path,
         batch_size=int(dm_cfg.batch_size),
         num_workers=int(dm_cfg.num_workers),
         dataset_cls=dataset_cls,
-        task=dm_cfg.task,
-        target=task,
+        task=dm_cfg.get("task"),
+        target=task or dm_cfg.get("target"),
     )
 
 
@@ -105,29 +111,50 @@ def _resolve_scaler_value(cfg: Any, datamodule: Datamodule) -> dict[str, Any] | 
     raise ValueError(f"Unknown scaler_mode: {scaler_mode}")
 
 
-def _build_loggers(cfg: Any, log_dir: str | Path | None = None) -> list[Any]:
+def _build_loggers(
+    cfg: Any,
+    log_dir: str | Path | None = None,
+    use_wandb: bool | None = None,
+) -> list[Any]:
     logger_cfg = cfg.logger
     if log_dir:
         logger_cfg.log_dir = log_dir
 
-    if not logger_cfg.exp_name:
-        logger_cfg.exp_name = cfg.datamodule.task
+    if not logger_cfg.get("exp_name"):
+        logger_cfg.exp_name = cfg.datamodule.get("task") or "prop2desc"
 
     logger_tb = TensorBoardLogger(
-        save_dir = logger_cfg.log_dir,
-        name = logger_cfg.exp_name
+        save_dir=logger_cfg.log_dir,
+        name=logger_cfg.exp_name,
     )
+    loggers: list[Any] = [logger_tb]
 
-    logger_wandb = WandbLogger(
-        project = logger_cfg.project,
-        name = f"{logger_cfg.exp_name}_version_{logger_tb.version}",
-        save_dir = logger_cfg.log_dir,
-    )
+    wandb_enabled = logger_cfg.get("use_wandb", True) if use_wandb is None else use_wandb
+    if wandb_enabled:
+        logger_wandb = WandbLogger(
+            project=logger_cfg.project,
+            name=f"{logger_cfg.exp_name}_version_{logger_tb.version}",
+            save_dir=logger_cfg.log_dir,
+        )
+        loggers.append(logger_wandb)
+    else:
+        loggers.append(
+            CSVLogger(
+                save_dir=logger_cfg.log_dir,
+                name=logger_cfg.exp_name,
+                version=logger_tb.version,
+            )
+        )
 
-    return [logger_tb, logger_wandb]
+    return loggers
 
 
-def _build_trainer(cfg: Any, log_dir: str | Path | None, ckpt_dir: str | Path | None) -> Trainer:
+def _build_trainer(
+    cfg: Any,
+    log_dir: str | Path | None,
+    ckpt_dir: str | Path | None,
+    use_wandb: bool | None = None,
+) -> Trainer:
     trainer_cfg = cfg.trainer
 
     callbacks = []
@@ -148,7 +175,7 @@ def _build_trainer(cfg: Any, log_dir: str | Path | None, ckpt_dir: str | Path | 
     if existing_callbacks:
         callbacks.extend(existing_callbacks)
 
-    loggers = _build_loggers(cfg, log_dir)
+    loggers = _build_loggers(cfg, log_dir, use_wandb=use_wandb)
 
     return Trainer(
         accelerator=trainer_cfg.accelerator,
@@ -165,13 +192,14 @@ def _build_trainer(cfg: Any, log_dir: str | Path | None, ckpt_dir: str | Path | 
 
 def run_train_prop2desc(
     config_path: str | Path | Any,
-    data_path: str | Path,
-    task: str | None,
+    data_path: str | Path | None = None,
+    task: str | None = None,
     log_dir: str | Path | None = None,
     ckpt_dir: str | Path | None = None,
     test_only: bool = False,
     accelerator: str | None = None,
     devices: str | None = None,
+    use_wandb: bool | None = None,
 ) -> Prop2Desc:
 
     config_path = config_path if isinstance(config_path, str | Path) else DEFAULT_PROP2DESC_CONFIG
@@ -192,7 +220,7 @@ def run_train_prop2desc(
     scaler_value = _resolve_scaler_value(cfg, datamodule)
     model = _build_model(cfg, scaler_value=scaler_value)
 
-    trainer = _build_trainer(cfg, log_dir=log_dir, ckpt_dir=ckpt_dir)
+    trainer = _build_trainer(cfg, log_dir=log_dir, ckpt_dir=ckpt_dir, use_wandb=use_wandb)
     ckpt_path = cfg.get("ckpt_path", None)
 
     if test_only:
@@ -207,20 +235,22 @@ def run_train_prop2desc(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Train the prop2desc diffusion model.")
     parser.add_argument("--config", type=str, required=True, help="Path to config YAML.")
-    parser.add_argument("--data_path", type=str, required=True, help="Directory containing train/val/test splits.")
+    parser.add_argument("--data_path", type=str, default=None, help="Directory containing train/val/test splits.")
     parser.add_argument("--target", type=str, default=None, help="Target property column name.")
     parser.add_argument("--log_dir", type=str, default=None, help="Optional Lightning log directory.")
     parser.add_argument("--ckpt_dir", type=str, default=None, help="Optional checkpoint directory.")
     parser.add_argument("--test_only", action="store_true", help="Run test instead of training.")
+    parser.add_argument("--no-wandb", action="store_true", help="Disable Weights & Biases logging.")
     args = parser.parse_args()
 
     run_train_prop2desc(
         config_path=Path(args.config),
-        data_path=Path(args.data_path),
+        data_path=Path(args.data_path) if args.data_path else None,
         task=args.target,
         log_dir=Path(args.log_dir) if args.log_dir else None,
         ckpt_dir=Path(args.ckpt_dir) if args.ckpt_dir else None,
         test_only=args.test_only,
+        use_wandb=False if args.no_wandb else None,
     )
 
 
