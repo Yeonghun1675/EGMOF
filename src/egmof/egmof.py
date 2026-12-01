@@ -10,6 +10,7 @@ import yaml
 
 
 from .utils import (
+    ZENODO_RECORD,
     _require_ckpt,
     download_desc2mof,
     download_mof2desc,
@@ -40,7 +41,7 @@ from .constants import (
 
 from .data import Datamodule
 from .data.dataset import CSVDataset, TextSplitDataset, JsonSplitDataset
-from .train import train_desc2mof, train_mof2desc
+from .train import train_desc2mof, train_mof2desc, train_sk_model as _train_sk_model
 from .utils import create_scaler, load_feature_names, load_config, _load_sk_scaler
 from .generate import run_desc2mof, run_mof2desc_and_select
 
@@ -394,9 +395,61 @@ class EGMOF:
 
         return self.mof2desc
 
-    def train_sk_model(self, sk_model_config_path: str | Path):
-        # TODO: Train sklearn model. (make train_sklearn.py and call it here.)
-        raise NotImplementedError("Training sklearn model is not implemented yet.")
+    def train_sk_model(
+        self,
+        sk_model_config_path: Optional[str | Path] = None,
+        train_data_path: Optional[str | Path] = None,
+        val_data_path: Optional[str | Path] = None,
+        test_data_path: Optional[str | Path] = None,
+        target_col: Optional[str] = None,
+        scaler_type: Optional[Literal["standard", "minmax"]] = None,
+        save_model_path: Optional[str | Path] = None,
+        save_config_path: Optional[str | Path] = None,
+        descriptor_names_path: Optional[str | Path] = None,
+        n_estimators: Optional[int] = None,
+        random_state: Optional[int] = None,
+        n_jobs: Optional[int] = None,
+        **rf_kwargs,
+    ) -> dict:
+        """Train a RandomForestRegressor on 183 MOF descriptors and update instance state."""
+        cfg = {}
+        if sk_model_config_path is not None:
+            sk_cfg_path = Path(sk_model_config_path)
+            if sk_cfg_path.exists():
+                cfg = load_config(sk_cfg_path) or {}
+            if save_config_path is None:
+                save_config_path = sk_cfg_path
+
+        resolved_train = train_data_path if train_data_path is not None else cfg.get("train_data_path")
+        if resolved_train is None:
+            raise ValueError(
+                "train_data_path must be provided directly or via sk_model_config_path."
+            )
+
+        result = _train_sk_model(
+            train_data_path=resolved_train,
+            val_data_path=val_data_path if val_data_path is not None else cfg.get("val_data_path"),
+            test_data_path=test_data_path if test_data_path is not None else cfg.get("test_data_path"),
+            target_col=target_col if target_col is not None else cfg.get("target_col", "target_property"),
+            scaler_type=scaler_type if scaler_type is not None else cfg.get("scaler_type", "standard"),
+            save_model_path=save_model_path if save_model_path is not None else cfg.get("save_model_path"),
+            save_config_path=save_config_path,
+            descriptor_names_path=(
+                descriptor_names_path
+                if descriptor_names_path is not None
+                else cfg.get("descriptor_names_path")
+            ),
+            n_estimators=n_estimators if n_estimators is not None else cfg.get("n_estimators", 100),
+            random_state=random_state if random_state is not None else cfg.get("random_state", 42),
+            n_jobs=n_jobs if n_jobs is not None else cfg.get("n_jobs", -1),
+            **rf_kwargs,
+        )
+
+        self.sk_model = result["model"]
+        self._sk_model = result["model"]
+        self._sk_scaler = result["scaler"]
+        self._sk_feature_importances = result["feature_importances"]
+        return result
 
     def _generate(
         self,

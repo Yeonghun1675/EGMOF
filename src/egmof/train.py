@@ -279,3 +279,159 @@ def train_mof2desc(
     trainer.fit(model, train_loader, valid_loader)
 
     return model
+
+
+def _evaluate_regression_split(
+    model,
+    scaler: Scaler,
+    df: pd.DataFrame,
+    descriptor_names: list[str],
+    target_col: str,
+) -> dict[str, float]:
+    """Compute R2, MAE, and RMSE on a dataframe split in original target scale."""
+    from sklearn.metrics import mean_absolute_error, mean_squared_error, r2_score
+
+    x_split = df[descriptor_names].to_numpy(dtype=np.float64)
+    y_split = df[target_col].to_numpy(dtype=np.float64)
+    y_pred_scaled = model.predict(scaler.encode(x_split))
+    y_pred = scaler.decode_target(y_pred_scaled)
+
+    return {
+        "r2": float(r2_score(y_split, y_pred)),
+        "mae": float(mean_absolute_error(y_split, y_pred)),
+        "rmse": float(np.sqrt(mean_squared_error(y_split, y_pred))),
+    }
+
+
+def train_sk_model(
+    train_data_path: str | Path,
+    val_data_path: str | Path | None = None,
+    test_data_path: str | Path | None = None,
+    target_col: str = "target_property",
+    scaler_type: str = "standard",
+    save_model_path: str | Path | None = None,
+    save_config_path: str | Path | None = None,
+    descriptor_names_path: str | Path | None = None,
+    n_estimators: int = 100,
+    random_state: int = 42,
+    n_jobs: int = -1,
+    **rf_kwargs,
+) -> dict:
+    """Train a RandomForestRegressor on 183 MOF descriptors and fit a Scaler.
+
+    Args:
+        train_data_path: Path to training CSV containing ``target_col`` + 183 descriptors.
+        val_data_path: Optional path to validation CSV.
+        test_data_path: Optional path to test CSV.
+        target_col: Target property column name (default: ``'target_property'``).
+        scaler_type: ``'standard'`` or ``'minmax'``.
+        save_model_path: Optional output path for ``joblib.dump`` (``.pkl``).
+        save_config_path: Optional YAML path to write/update ``feature_importances`` and ``scaler_value``.
+        descriptor_names_path: Optional JSON path listing descriptor columns.
+        n_estimators: Number of trees in RandomForestRegressor.
+        random_state: Random seed for RandomForestRegressor.
+        n_jobs: Number of parallel jobs for RandomForestRegressor.
+        **rf_kwargs: Additional keyword arguments passed to ``RandomForestRegressor``.
+
+    Returns:
+        Dict containing ``model``, ``scaler``, ``feature_importances``, ``scaler_value``,
+        ``metrics``, ``model_path``, and ``config_path``.
+    """
+    import json
+    import joblib
+    import yaml
+    from sklearn.ensemble import RandomForestRegressor
+
+    if descriptor_names_path is None:
+        descriptor_names_path = Path(__file__).resolve().parent / "data" / "descriptor_name.json"
+    else:
+        descriptor_names_path = Path(descriptor_names_path)
+
+    with open(descriptor_names_path, "r") as f:
+        descriptor_names: list[str] = json.load(f)
+
+    train_df = pd.read_csv(train_data_path)
+    required_cols = set(descriptor_names) | {target_col}
+    missing = required_cols - set(train_df.columns)
+    if missing:
+        raise ValueError(f"Training CSV missing required columns: {sorted(missing)[:10]}")
+
+    x_train = train_df[descriptor_names].to_numpy(dtype=np.float64)
+    y_train = train_df[target_col].to_numpy(dtype=np.float64)
+
+    if scaler_type == "standard":
+        mean = x_train.mean(axis=0)
+        std = x_train.std(axis=0)
+        target_mean = float(y_train.mean())
+        target_std = float(y_train.std())
+    elif scaler_type == "minmax":
+        mean = x_train.min(axis=0)
+        std = x_train.max(axis=0) - mean
+        target_mean = float(y_train.min())
+        target_std = float(y_train.max() - target_mean)
+    else:
+        raise ValueError(f"Unsupported scaler_type: {scaler_type!r}. Expected 'standard' or 'minmax'.")
+
+    scaler = Scaler(mean, std, target_mean, target_std)
+    scaler_value = {
+        "mean": [float(v) for v in mean],
+        "std": [float(v) for v in std],
+        "target_mean": float(target_mean),
+        "target_std": float(target_std),
+    }
+
+    x_train_scaled = scaler.encode(x_train)
+    y_train_scaled = scaler.encode_target(y_train)
+
+    model = RandomForestRegressor(
+        n_estimators=n_estimators,
+        random_state=random_state,
+        n_jobs=n_jobs,
+        **rf_kwargs,
+    )
+    model.fit(x_train_scaled, y_train_scaled)
+
+    metrics = {
+        "train": _evaluate_regression_split(model, scaler, train_df, descriptor_names, target_col)
+    }
+    if val_data_path is not None:
+        val_df = pd.read_csv(val_data_path)
+        metrics["val"] = _evaluate_regression_split(model, scaler, val_df, descriptor_names, target_col)
+    if test_data_path is not None:
+        test_df = pd.read_csv(test_data_path)
+        metrics["test"] = _evaluate_regression_split(model, scaler, test_df, descriptor_names, target_col)
+
+    feature_importances = model.feature_importances_.tolist()
+
+    saved_model_path: str | None = None
+    if save_model_path is not None:
+        save_model_path = Path(save_model_path)
+        save_model_path.parent.mkdir(parents=True, exist_ok=True)
+        joblib.dump(model, save_model_path)
+        saved_model_path = str(save_model_path)
+
+    saved_config_path: str | None = None
+    if save_config_path is not None:
+        save_config_path = Path(save_config_path)
+        save_config_path.parent.mkdir(parents=True, exist_ok=True)
+        cfg: dict = {}
+        if save_config_path.exists():
+            with open(save_config_path, "r") as f:
+                loaded = yaml.safe_load(f)
+                if isinstance(loaded, dict):
+                    cfg = loaded
+        cfg["feature_importances"] = feature_importances
+        cfg["scaler_value"] = scaler_value
+        with open(save_config_path, "w") as f:
+            yaml.safe_dump(cfg, f, sort_keys=False)
+        saved_config_path = str(save_config_path)
+
+    return {
+        "model": model,
+        "scaler": scaler,
+        "feature_importances": feature_importances,
+        "scaler_value": scaler_value,
+        "metrics": metrics,
+        "model_path": saved_model_path,
+        "config_path": saved_config_path,
+    }
