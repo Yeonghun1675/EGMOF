@@ -1,7 +1,7 @@
 [project]
 name = "egmof"
 version = "0.1.0"
-description = "efficient generative model for meetal-organic frameworks (MOFs)"
+description = "efficient generative model for metal-organic frameworks (MOFs)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
