@@ -3,6 +3,8 @@ import re
 import glob
 import shutil
 import subprocess
+import tarfile
+import urllib.request
 import warnings
 from pathlib import Path
 from tqdm.auto import tqdm
@@ -57,19 +59,14 @@ def install_zeopp(force: bool = False) -> str:
     src_dir = zeopp_dir / "zeoplusplus-master"
 
     if not src_dir.exists():
-        result = subprocess.run(
-            ["wget", "-q", ZEO_GITHUB_URL, "-O", str(src_tar)],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if result.returncode != 0:
-            raise RuntimeError(f"Failed to download Zeo++: {result.stderr}")
-
-        subprocess.run(
-            ["tar", "-xzf", str(src_tar), "-C", str(zeopp_dir)],
-            check=True,
-        )
+        try:
+            urllib.request.urlretrieve(ZEO_GITHUB_URL, src_tar)
+            with tarfile.open(src_tar, "r:gz") as tar:
+                tar.extractall(zeopp_dir)
+        except Exception as err:
+            raise RuntimeError(f"Failed to download/extract Zeo++: {err}") from err
+        finally:
+            src_tar.unlink(missing_ok=True)
 
     voro_dir = src_dir / "voro++"
     if voro_dir.exists():
@@ -157,28 +154,32 @@ def cif_to_rac(cif_path: str, work_dir: str) -> pd.DataFrame:
 
 def cif_to_zeo(cif_path: str, zeopp_bin: str, work_dir: str) -> tuple[dict, dict, dict]:
     os.makedirs(work_dir, exist_ok=True)
-    cif_name = Path(cif_path).name
-    cif_stem = cif_name.replace(".cif", "")
-    cif_dir = str(Path(cif_path).parent.resolve())
+    src_cif = Path(cif_path).resolve()
+    cif_name = src_cif.name
+    cif_stem = src_cif.stem
+    work_path = Path(work_dir).resolve()
+    staged_cif = work_path / cif_name
+    if src_cif != staged_cif:
+        shutil.copy2(src_cif, staged_cif)
 
-    sa_out = os.path.join(cif_dir, f"{cif_stem}.sa")
-    vol_out = os.path.join(cif_dir, f"{cif_stem}.vol")
-    res_out = os.path.join(cif_dir, f"{cif_stem}.res")
+    sa_out = os.path.join(work_path, f"{cif_stem}.sa")
+    vol_out = os.path.join(work_path, f"{cif_stem}.vol")
+    res_out = os.path.join(work_path, f"{cif_stem}.res")
 
     subprocess.run(
-        [zeopp_bin, "-ha", "-sa", "1.2", "1.2", "5000", cif_path],
+        [zeopp_bin, "-ha", "-sa", "1.2", "1.2", "5000", str(staged_cif)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
     )
     subprocess.run(
-        [zeopp_bin, "-ha", "-vol", "1.2", "1.2", "50000", cif_path],
+        [zeopp_bin, "-ha", "-vol", "1.2", "1.2", "50000", str(staged_cif)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
     )
     subprocess.run(
-        [zeopp_bin, "-ha", "-res", cif_path],
+        [zeopp_bin, "-ha", "-res", str(staged_cif)],
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
         check=False,
@@ -210,7 +211,7 @@ def cif_to_zeo(cif_path: str, zeopp_bin: str, work_dir: str) -> tuple[dict, dict
             for line in f:
                 parts = line.split()
                 if len(parts) >= 4:
-                    name = parts[0].split("/")[-1].split(".")[0]
+                    name = Path(parts[0]).stem
                     res[name] = {
                         "di": parts[1],
                         "df": parts[2],

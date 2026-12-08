@@ -28,7 +28,7 @@ test_only: false
 resume_from: null
 ckpt_path: null
 dataset: TextSplitDataset
-path: /home/dudgns1675/easy_adapt_mof/data/260202_h2uptake_5bar
+path: data/260202_h2uptake_5bar
 target: target
 task: '2200'
 num_workers: 16

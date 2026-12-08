@@ -29,7 +29,7 @@ test_only: false
 resume_from: null
 ckpt_path: null
 dataset: JsonSplitDataset
-path: /home/dudgns1675/easy_adapt_mof/data/260228_xekr
+path: data/260228_xekr
 target: target
 task: Krypton_273_5.0
 num_workers: 16

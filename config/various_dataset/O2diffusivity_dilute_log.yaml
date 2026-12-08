@@ -30,7 +30,7 @@ test_only: false
 resume_from: null
 ckpt_path: null
 dataset: JsonSplitDataset
-path: /home/dudgns1675/easy_adapt_mof/data/coremof
+path: data/coremof
 target: target
 task: O2diffusivity_dilute_log
 num_workers: 16
